@@ -95,8 +95,9 @@ bool LightWatch::AddDescriptor(const std::string& descriptor, std::string& error
         if (error.empty()) error = "BTX_LIGHTWATCH_DESCRIPTOR";
         return false;
     }
-    std::string priv;
-    if (!provider.keys.empty() || !provider.pq_keys.empty() || parsed[0]->ToPrivateString(provider, priv)) {
+    // ToPrivateString() also succeeds for an mr() descriptor that holds only
+    // public keys, so look for the seed itself.
+    if (!provider.keys.empty() || !provider.pq_keys.empty() || !parsed[0]->ExtractAllPQSeeds().empty()) {
         error = "BTX_LIGHTWATCH_PRIVATE";
         return false;
     }
