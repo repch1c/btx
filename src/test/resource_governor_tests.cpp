@@ -1205,7 +1205,7 @@ BOOST_AUTO_TEST_CASE(gov_helper_replacing_paused_permit_denies_positive_bytes)
 
 BOOST_AUTO_TEST_CASE(gov_power_supply_is_found_by_type)
 {
-    struct Supply { std::string name, type, file, value, status{}, scope{}; };
+    struct Supply { std::string name, type, file, value, status{}, scope{}, present{}; };
     const auto sample = [&](const std::vector<Supply>& supplies) {
         const fs::path dir = m_path_root / "power_supply";
         fs::remove_all(dir);
@@ -1218,6 +1218,7 @@ BOOST_AUTO_TEST_CASE(gov_power_supply_is_found_by_type)
             put(supply.file, supply.value);
             put("status", supply.status);
             put("scope", supply.scope);
+            put("present", supply.present);
         }
         SystemSignals s = QuietDesktop();
         s.battery_percent = -1;
@@ -1247,6 +1248,14 @@ BOOST_AUTO_TEST_CASE(gov_power_supply_is_found_by_type)
     BOOST_CHECK(!sample({{"ucsi-1", "USB", "online", "0"}, {"ucsi-2", "USB", "online", "0"}, {"BAT0", "Battery", "capacity", "80", "Discharging"}}).on_ac);
     BOOST_CHECK(sample({{"ucsi-1", "USB", "online", "0"}, {"ucsi-2", "USB", "online", "1"}, {"BAT0", "Battery", "capacity", "80", "Charging"}}).on_ac);
     BOOST_CHECK(sample({{"ADP1", "Mains", "online", "0"}, {"ucsi-1", "USB", "online", "1"}, {"BAT0", "Battery", "capacity", "80", "Charging"}}).on_ac);
+    // Some drivers name the kind of the USB charger.
+    for (const std::string usb : {"USB_C", "USB_PD", "USB_PD_DRP", "USB_DCP", "USB_CDP", "USB_ACA"}) {
+        BOOST_CHECK_MESSAGE(sample({{"ADP1", "Mains", "online", "0"}, {"charger", usb, "online", "1"}, {"BAT0", "Battery", "capacity", "80", "Charging"}}).on_ac, usb);
+        BOOST_CHECK_MESSAGE(!sample({{"charger", usb, "online", "0"}, {"BAT0", "Battery", "capacity", "80"}}).on_ac, usb);
+        BOOST_CHECK_MESSAGE(sample({{"charger", usb, "online", "0"}}).on_ac, usb);
+    }
+    // A laptop with two battery bays, the first one empty.
+    BOOST_CHECK_EQUAL(sample({{"BAT0", "Battery", "capacity", "0", "", "", "0"}, {"BAT1", "Battery", "capacity", "70", "Charging", "", "1"}}).battery_percent, 70);
     // A laptop that lists only its battery.
     BOOST_CHECK(!sample({{"BAT0", "Battery", "capacity", "80", "Discharging"}}).on_ac);
     BOOST_CHECK(sample({{"BAT0", "Battery", "capacity", "80", "Full"}}).on_ac);

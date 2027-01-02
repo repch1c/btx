@@ -961,15 +961,18 @@ void ReadPowerSupply(const std::string& directory, SystemSignals& s)
         const std::string capacity = read(supply / "capacity");
         // The battery of a mouse or a headset does not run this computer.
         if (read(supply / "scope") == "Device") continue;
+        // Some drivers name the kind of the USB charger: USB_C, USB_PD, USB_DCP.
+        const bool usb = type == "USB" || type.starts_with("USB_");
         if (type == "Battery" || (type.empty() && !capacity.empty())) {
+            if (read(supply / "present") == "0") continue; // an empty battery bay
             battery = true;
             discharging |= read(supply / "status") == "Discharging";
             const auto percent = ToIntegral<int>(capacity);
             if (percent && s.battery_percent < 0) s.battery_percent = ClampInt(*percent, 0, 100);
-        } else if (type == "Mains" || type == "USB" || type == "Wireless" || type.empty()) {
+        } else if (type == "Mains" || usb || type == "Wireless" || type.empty()) {
             if (on.empty()) continue;
             if (on != "0") online = true;
-            else if (type == "USB" || type == "Wireless") usb_offline = true;
+            else if (usb || type == "Wireless") usb_offline = true;
             else mains_offline = true;
         }
     }
