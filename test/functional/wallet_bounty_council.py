@@ -11,11 +11,13 @@ alone can pay the winner: each signs the award and passes the result on.
 from decimal import Decimal
 
 from test_framework.psbt import PSBT
+from test_framework.script import SIGHASH_ALL
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 PRINCIPAL = 500_000_000
 FEE = 1_000_000
+PSBT_IN_P2MR_PQ_SIG = 0x1b
 
 
 class BountyCouncilTest(BitcoinTestFramework):
@@ -85,6 +87,24 @@ class BountyCouncilTest(BitcoinTestFramework):
         assert damaged
         broken = ben.signbountyaward({**first, "psbt": psbt.to_base64()})
         assert_equal((broken["complete"], broken["signatures"]), (False, 1))
+
+        self.log.info("Only a signature that covers the whole award counts")
+        unsigned = PSBT.from_base64(first["psbt"])
+        own = [key for key in unsigned.i[0].map if isinstance(key, bytes) and key[0] == PSBT_IN_P2MR_PQ_SIG]
+        assert_equal(len(own), 1)
+        del unsigned.i[0].map[own[0]]
+        for sighash in ("NONE", "SINGLE", "ALL|ANYONECANPAY", "NONE|ANYONECANPAY", "SINGLE|ANYONECANPAY"):
+            other = anna.walletprocesspsbt(unsigned.to_base64(), True, sighash)["psbt"]
+            assert len(PSBT.from_base64(other).i[0].map[own[0]]) > 2420
+            result = ben.signbountyaward({**first, "psbt": other})
+            assert_equal((sighash, result["complete"], result.get("signatures")), (sighash, False, 1))
+            assert own[0] not in PSBT.from_base64(result["psbt"]).i[0].map
+            # The member who made it signs again, for the whole award.
+            again = PSBT.from_base64(anna.signbountyaward({**first, "psbt": other})["psbt"])
+            assert_equal(again.i[0].map[own[0]][-1], SIGHASH_ALL)
+        default = anna.walletprocesspsbt(unsigned.to_base64(), True, "DEFAULT")["psbt"]
+        assert_equal(len(PSBT.from_base64(default).i[0].map[own[0]]), 2420)
+        assert_equal(ben.signbountyaward({**first, "psbt": default})["complete"], True)
 
         self.log.info("The second member completes the award, and it pays the winner")
         second = cora.signbountyaward(first)

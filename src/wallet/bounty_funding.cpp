@@ -1181,8 +1181,14 @@ bool PrepareBountyLeafSpend(CWallet& wallet, BountyEscrowPlan& plan, BountySpend
             return false;
         }
         const uint256 leaf_hash = ComputeP2MRLeafHash(P2MR_LEAF_VERSION, award_leaf);
+        // An award is signed as a whole. A signature of another type would leave
+        // outputs or inputs of the payout open.
+        const auto signs_all = [](const std::vector<unsigned char>& key, const std::vector<unsigned char>& sig) {
+            const size_t size = key.size() == MLDSA44_PUBKEY_SIZE ? MLDSA44_SIGNATURE_SIZE : SLHDSA128S_SIGNATURE_SIZE;
+            return sig.size() == size || (sig.size() == size + 1 && sig.back() == SIGHASH_ALL);
+        };
         for (const auto& [key, sig] : given.inputs[0].m_p2mr_pq_sigs) {
-            if (key.first == leaf_hash && std::find(want.begin(), want.end(), key.second) != want.end() &&
+            if (key.first == leaf_hash && std::find(want.begin(), want.end(), key.second) != want.end() && signs_all(key.second, sig) &&
                 IsValidP2MRPartialSigForInput(psbt, /*input_index=*/0, key, sig, txdata, slhdsa_fips205)) {
                 input.m_p2mr_pq_sigs.emplace(key, sig);
             }
