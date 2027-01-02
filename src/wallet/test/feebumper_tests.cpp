@@ -293,6 +293,134 @@ BOOST_FIXTURE_TEST_CASE(wallet_interface_bump_keeps_slhdsa_leaf, TestChain100Set
     BOOST_CHECK_EQUAL(psbtx.inputs[0].m_p2mr_leaf_script.back(), static_cast<unsigned char>(OP_CHECKSIG_SLHDSA));
 }
 
+BOOST_FIXTURE_TEST_CASE(wallet_interface_bump_mixed_ml_and_slh_preserves_slh_input, TestChain100Setup)
+{
+    std::array<unsigned char, 32> seed{};
+    seed.fill(0x4d);
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK2(wallet->cs_wallet, ::cs_main);
+        wallet->SetLastBlockProcessed(WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Height()),
+                                      WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip()->GetBlockHash()));
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet->m_default_address_type = OutputType::P2MR;
+        wallet->m_keypool_size = 4;
+    }
+    {
+        LOCK(wallet->cs_wallet);
+        for (const bool internal : {false, true}) {
+            WalletDescriptor desc = GeneratePQWalletDescriptor(seed, internal);
+            ScriptPubKeyMan* spkm = wallet->AddWalletDescriptor(desc, FlatSigningProvider{}, "", internal);
+            BOOST_REQUIRE(spkm);
+            wallet->AddActiveScriptPubKeyMan(spkm->GetID(), OutputType::P2MR, internal);
+        }
+    }
+
+    const CTxDestination dest0 = *Assert(wallet->GetNewDestination(OutputType::P2MR, ""));
+    const CTxDestination dest1 = *Assert(wallet->GetNewDestination(OutputType::P2MR, ""));
+    const CTxDestination pay_dest = *Assert(wallet->GetNewChangeDestination(OutputType::P2MR));
+
+    CMutableTransaction fund_mtx;
+    fund_mtx.vin.emplace_back(m_coinbase_txns.at(0)->GetHash(), 0);
+    const CAmount total_cb = m_coinbase_txns.at(0)->vout.at(0).nValue;
+    const CAmount each_val = (total_cb - 2000) / 2;
+    fund_mtx.vout.emplace_back(each_val, GetScriptForDestination(dest0));
+    fund_mtx.vout.emplace_back(each_val, GetScriptForDestination(dest1));
+    {
+        FillableSigningProvider fund_provider;
+        BOOST_REQUIRE(fund_provider.AddKey(coinbaseKey));
+        const CTransactionRef& cb = m_coinbase_txns.at(0);
+        MutableTransactionSignatureCreator creator(fund_mtx, 0, cb->vout.at(0).nValue, SIGHASH_ALL);
+        SignatureData sigdata;
+        BOOST_REQUIRE(ProduceSignature(fund_provider, creator, cb->vout.at(0).scriptPubKey, sigdata));
+        UpdateInput(fund_mtx.vin[0], sigdata);
+    }
+    const CBlock fund_block = CreateAndProcessBlock({fund_mtx}, GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+    {
+        const int fund_height = WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Height());
+        WITH_LOCK(wallet->cs_wallet, wallet->SetLastBlockProcessed(fund_height, fund_block.GetHash()));
+        WalletRescanReserver reserver(*wallet);
+        BOOST_REQUIRE(reserver.reserve());
+        const CWallet::ScanResult scan = wallet->ScanForWalletTransactions(
+            fund_block.GetHash(), fund_height, /*max_height=*/{}, reserver, /*fUpdate=*/false, /*save_progress=*/false);
+        BOOST_REQUIRE(scan.status == CWallet::ScanResult::SUCCESS);
+    }
+
+    // Spend vin[0] with ML-DSA and vin[1] with SLH-DSA via a PSBT, mimicking mixed-leaf txs.
+    CMutableTransaction orig_mtx;
+    orig_mtx.vin.emplace_back(COutPoint{fund_mtx.GetHash(), 0}, CScript{}, MAX_BIP125_RBF_SEQUENCE);
+    orig_mtx.vin.emplace_back(COutPoint{fund_mtx.GetHash(), 1}, CScript{}, MAX_BIP125_RBF_SEQUENCE);
+    const CAmount total_in = each_val * 2;
+    orig_mtx.vout.emplace_back(total_in - 120'000, GetScriptForDestination(pay_dest));
+    PartiallySignedTransaction init_psbt(orig_mtx);
+    bool init_complete{false};
+    // Fill without signing to discover the SLH-DSA leaf on vin[1], then select ML-DSA on vin[0] and SLH-DSA on vin[1].
+    BOOST_REQUIRE(!wallet->FillPSBT(init_psbt, init_complete, SIGHASH_DEFAULT, /*sign=*/true, /*bip32derivs=*/true, nullptr, /*finalize=*/true, /*adjust_timelocks=*/true, nullptr, nullptr,
+        [&](PartiallySignedTransaction& psbt, bilingual_str&) {
+            LOCK(wallet->cs_wallet);
+            for (size_t in_idx = 0; in_idx < 2; ++in_idx) {
+                const auto want_op = static_cast<unsigned char>(in_idx == 0 ? OP_CHECKSIG_MLDSA : OP_CHECKSIG_SLHDSA);
+                auto sp = wallet->GetSolvingProvider(fund_mtx.vout[in_idx].scriptPubKey);
+                BOOST_REQUIRE(sp);
+                P2MRSpendData sd;
+                CTxDestination ext_dest;
+                BOOST_REQUIRE(ExtractDestination(fund_mtx.vout[in_idx].scriptPubKey, ext_dest));
+                const auto* p2mr = std::get_if<WitnessV2P2MR>(&ext_dest);
+                BOOST_REQUIRE(p2mr != nullptr);
+                BOOST_REQUIRE(sp->GetP2MRSpendData(*p2mr, sd));
+                for (const auto& [leaf_script, controls] : sd.scripts) {
+                    if (!leaf_script.empty() && leaf_script.back() == want_op) {
+                        psbt.inputs[in_idx].m_p2mr_leaf_script = leaf_script;
+                        psbt.inputs[in_idx].m_p2mr_control_block = *controls.begin();
+                        psbt.inputs[in_idx].m_p2mr_leaf_version = P2MR_LEAF_VERSION;
+                    }
+                }
+            }
+            return true;
+        }));
+    BOOST_REQUIRE(init_complete);
+    BOOST_REQUIRE(FinalizeAndExtractPSBT(init_psbt, orig_mtx, wallet->SlhdsaFips205ForNextBlock()));
+    BOOST_REQUIRE_EQUAL(orig_mtx.vin[0].scriptWitness.stack[1].back(), static_cast<unsigned char>(OP_CHECKSIG_MLDSA));
+    BOOST_REQUIRE_EQUAL(orig_mtx.vin[1].scriptWitness.stack[1].back(), static_cast<unsigned char>(OP_CHECKSIG_SLHDSA));
+
+    const CTransactionRef orig_tx = MakeTransactionRef(orig_mtx);
+    {
+        LOCK(::cs_main);
+        const MempoolAcceptResult mem_res = m_node.chainman->ProcessTransaction(orig_tx);
+        BOOST_REQUIRE_MESSAGE(mem_res.m_result_type == MempoolAcceptResult::ResultType::VALID, mem_res.m_state.ToString());
+    }
+    wallet->transactionAddedToMempool(orig_tx);
+
+    // Default bump (omitted fee_rate & preferred_pq_algo) must succeed and preserve vin[0]=ML-DSA, vin[1]=SLH-DSA.
+    CCoinControl cc;
+    cc.m_signal_bip125_rbf = true;
+    std::vector<bilingual_str> errors;
+    CAmount old_fee = 0;
+    CAmount new_fee = 0;
+    CMutableTransaction bumped;
+    const auto res = CreateRateBumpTransaction(*wallet, orig_tx->GetHash(), cc, errors, old_fee, new_fee, bumped, /*require_mine=*/true, {});
+    BOOST_REQUIRE_MESSAGE(res == Result::OK, (errors.empty() ? std::string("unknown error") : errors[0].original));
+    BOOST_CHECK_GT(new_fee, old_fee);
+
+    WalletContext context;
+    context.args = &m_args;
+    context.chain = m_node.chain.get();
+    const auto iface = interfaces::MakeWallet(context, wallet);
+
+    CMutableTransaction unsigned_bump = bumped;
+    BOOST_REQUIRE(iface->signBumpTransaction(orig_tx->GetHash(), bumped));
+    size_t idx_ml = (bumped.vin[0].prevout == orig_mtx.vin[0].prevout) ? 0 : 1;
+    size_t idx_slh = 1 - idx_ml;
+    BOOST_CHECK_EQUAL(bumped.vin[idx_ml].scriptWitness.stack[1].back(), static_cast<unsigned char>(OP_CHECKSIG_MLDSA));
+    BOOST_CHECK_EQUAL(bumped.vin[idx_slh].scriptWitness.stack[1].back(), static_cast<unsigned char>(OP_CHECKSIG_SLHDSA));
+
+    PartiallySignedTransaction psbtx(unsigned_bump);
+    bool complete = false;
+    BOOST_REQUIRE(!iface->fillBumpPSBT(orig_tx->GetHash(), psbtx, complete));
+    BOOST_CHECK(!complete);
+    BOOST_CHECK_EQUAL(psbtx.inputs[idx_slh].m_p2mr_leaf_script.back(), static_cast<unsigned char>(OP_CHECKSIG_SLHDSA));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace feebumper
 } // namespace wallet

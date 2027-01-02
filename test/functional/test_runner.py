@@ -150,6 +150,7 @@ BASE_SCRIPTS = [
     'wallet_recipient_amount_range.py --descriptors',
     'wallet_bumpfee.py --descriptors',
     'wallet_p2mr_bumpfee_slhdsa.py --descriptors',
+    'wallet_p2mr_bumpfee_mixed.py --descriptors',
     'wallet_import_rescan.py --legacy-wallet',
     'wallet_backup.py --descriptors',
     'feature_segwit.py --descriptors --v1transport',
@@ -695,6 +696,7 @@ BASE_SCRIPTS = [
 # broad upstream-style matrix.
 BTX_BASE_SCRIPTS = [
     'wallet_p2mr_bumpfee_slhdsa.py --descriptors',
+    'wallet_p2mr_bumpfee_mixed.py --descriptors',
     'wallet_load_maxscriptsize.py --descriptors',
     'interface_zmq_unavailable_address.py',
     'wallet_send_psbt_preview.py --descriptors',

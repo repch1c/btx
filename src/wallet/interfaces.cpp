@@ -456,7 +456,7 @@ public:
     bool signBumpTransaction(const uint256& txid, CMutableTransaction& mtx) override
     {
         const auto preferred_pq_algo = feebumper::PreferredPQSigningAlgoForBump(*m_wallet.get(), txid);
-        return feebumper::SignTransaction(*m_wallet.get(), mtx, preferred_pq_algo);
+        return feebumper::SignTransaction(*m_wallet.get(), mtx, preferred_pq_algo, txid, /*preserve_mixed_slh_leaves=*/true);
     }
     std::optional<PSBTError> fillBumpPSBT(const uint256& txid,
         PartiallySignedTransaction& psbtx,

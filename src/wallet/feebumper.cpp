@@ -235,9 +235,9 @@ std::optional<PQAlgorithm> PreferredPQSigningAlgoForBump(const CWallet& wallet, 
     return InferBumpPQSigningAlgo(wallet, wtx, coins, override_algo);
 }
 
-void PopulateBumpPSBTLeafSelections(const CWallet& wallet, const uint256& txid, PartiallySignedTransaction& psbtx, std::optional<PQAlgorithm> preferred_pq_algo)
+void PopulateBumpPSBTLeafSelections(const CWallet& wallet, const uint256& txid, PartiallySignedTransaction& psbtx, std::optional<PQAlgorithm> preferred_pq_algo, bool force_override_algo)
 {
-    if (preferred_pq_algo != PQAlgorithm::SLH_DSA_128S || !psbtx.tx) return;
+    if ((force_override_algo && preferred_pq_algo != PQAlgorithm::SLH_DSA_128S) || !psbtx.tx) return;
     LOCK(wallet.cs_wallet);
     const auto it = wallet.mapWallet.find(txid);
     if (it == wallet.mapWallet.end()) return;
@@ -311,6 +311,7 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
         coins[txin.prevout]; // Create empty map entry keyed by prevout.
     }
     wallet.chain().findCoins(coins);
+    const bool caller_overrode_pq{coin_control.m_preferred_pq_signing_algo.has_value()};
     new_coin_control.m_preferred_pq_signing_algo = InferBumpPQSigningAlgo(wallet, wtx, coins, new_coin_control.m_preferred_pq_signing_algo);
 
     for (const CTxIn& txin : wtx.tx->vin) {
@@ -322,6 +323,12 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
         PreselectedInput& preset_txin = new_coin_control.Select(txin.prevout);
         if (!wallet.IsMine(txin.prevout)) {
             preset_txin.SetTxOut(coin.out);
+        } else if (!caller_overrode_pq && new_coin_control.m_preferred_pq_signing_algo != PQAlgorithm::SLH_DSA_128S) {
+            if (const auto pq_info = InspectMineP2MRWitness(wallet, txin, coins)) {
+                if (pq_info->is_slh && !pq_info->is_ml && !pq_info->leaf_script.empty()) {
+                    new_coin_control.SetP2MRLeaf(txin.prevout, std::nullopt, pq_info->leaf_script);
+                }
+            }
         }
         input_value += coin.out.nValue;
         spent_outputs.push_back(coin.out);
@@ -477,12 +484,15 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
     return Result::OK;
 }
 
-bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx, std::optional<PQAlgorithm> preferred_pq_signing_algo) {
+bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx, std::optional<PQAlgorithm> preferred_pq_signing_algo, const uint256& orig_txid, bool preserve_mixed_slh_leaves) {
     LOCK(wallet.cs_wallet);
 
     if (wallet.IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {
         // Make a blank psbt
         PartiallySignedTransaction psbtx(mtx);
+        if (!orig_txid.IsNull()) {
+            PopulateBumpPSBTLeafSelections(wallet, orig_txid, psbtx, preferred_pq_signing_algo, !preserve_mixed_slh_leaves);
+        }
 
         // First fill transaction with our data without signing,
         // so external signers are not asked to sign more than once.
@@ -492,6 +502,20 @@ bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx, std::optional<PQ
         if (err) return false;
         complete = FinalizeAndExtractPSBT(psbtx, mtx, wallet.SlhdsaFips205ForNextBlock());
         return complete;
+    } else if (!orig_txid.IsNull() && preserve_mixed_slh_leaves && preferred_pq_signing_algo != PQAlgorithm::SLH_DSA_128S) {
+        PartiallySignedTransaction psbtx(mtx);
+        PopulateBumpPSBTLeafSelections(wallet, orig_txid, psbtx, preferred_pq_signing_algo, /*force_override_algo=*/false);
+        const bool has_preserved_leaf = std::any_of(psbtx.inputs.begin(), psbtx.inputs.end(), [](const PSBTInput& in) {
+            return !in.m_p2mr_leaf_script.empty();
+        });
+        if (has_preserved_leaf) {
+            bool complete{false};
+            const auto err{wallet.FillPSBT(psbtx, complete, SIGHASH_DEFAULT, /*sign=*/true, /*bip32derivs=*/false, nullptr, /*finalize=*/true, /*adjust_timelocks=*/true, nullptr, nullptr, {}, false, preferred_pq_signing_algo)};
+            if (!err && complete && FinalizeAndExtractPSBT(psbtx, mtx, wallet.SlhdsaFips205ForNextBlock())) {
+                return true;
+            }
+        }
+        return wallet.SignTransaction(mtx, preferred_pq_signing_algo);
     } else {
         return wallet.SignTransaction(mtx, preferred_pq_signing_algo);
     }

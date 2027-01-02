@@ -1639,12 +1639,13 @@ static RPCHelpMan bumpfee_helper(std::string method_name)
     }
 
     UniValue result(UniValue::VOBJ);
+    const bool caller_overrode_pq{coin_control.m_preferred_pq_signing_algo.has_value()};
     const auto preferred_pq_algo = feebumper::PreferredPQSigningAlgoForBump(*pwallet, hash, coin_control.m_preferred_pq_signing_algo);
 
     // For bumpfee, return the new transaction id.
     // For psbtbumpfee, return the base64-encoded unsigned PSBT of the new transaction.
     if (!want_psbt) {
-        if (!feebumper::SignTransaction(*pwallet, mtx, preferred_pq_algo)) {
+        if (!feebumper::SignTransaction(*pwallet, mtx, preferred_pq_algo, hash, !caller_overrode_pq)) {
             if (pwallet->IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Transaction incomplete. Try psbtbumpfee instead.");
             }
@@ -1659,7 +1660,7 @@ static RPCHelpMan bumpfee_helper(std::string method_name)
         result.pushKV("txid", txid.GetHex());
     } else {
         PartiallySignedTransaction psbtx(mtx);
-        feebumper::PopulateBumpPSBTLeafSelections(*pwallet, hash, psbtx, preferred_pq_algo);
+        feebumper::PopulateBumpPSBTLeafSelections(*pwallet, hash, psbtx, preferred_pq_algo, caller_overrode_pq);
         bool complete = false;
         const auto err{pwallet->FillPSBT(psbtx, complete, SIGHASH_DEFAULT, /*sign=*/false, /*bip32derivs=*/true,
                                          /*n_signed=*/nullptr, /*finalize=*/true, /*adjust_timelocks=*/true,

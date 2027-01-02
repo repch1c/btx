@@ -65,18 +65,21 @@ std::optional<PQAlgorithm> PreferredPQSigningAlgoForBump(const CWallet& wallet,
     std::optional<PQAlgorithm> override_algo = std::nullopt);
 
 //! Preserve SLH-DSA P2MR leaf selection on unsigned PSBT inputs created from
-//! an SLH-DSA bump candidate so downstream FillPSBT / walletprocesspsbt calls
-//! do not downgrade those inputs back to ML-DSA-44.
+//! an SLH-DSA or mixed ML-DSA/SLH-DSA bump candidate so downstream FillPSBT /
+//! walletprocesspsbt calls do not downgrade SLH-DSA inputs back to ML-DSA-44.
 void PopulateBumpPSBTLeafSelections(const CWallet& wallet,
     const uint256& txid,
     PartiallySignedTransaction& psbtx,
-    std::optional<PQAlgorithm> preferred_pq_algo);
+    std::optional<PQAlgorithm> preferred_pq_algo,
+    bool force_override_algo = false);
 
 //! Sign the new transaction,
 //! @return false if the tx couldn't be found or if it was
 //! impossible to create the signature(s)
 bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx,
-    std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt);
+    std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt,
+    const uint256& orig_txid = {},
+    bool preserve_mixed_slh_leaves = false);
 
 //! Commit the bumpfee transaction.
 //! @return success in case of CWallet::CommitTransaction was successful,
