@@ -2441,6 +2441,89 @@ BOOST_AUTO_TEST_CASE(shielded_relay_vsize_and_required_fee_include_transparent_s
     BOOST_CHECK_GT(sigop_req_fee, raw_req_fee);
 }
 
+BOOST_AUTO_TEST_CASE(watchonly_p2mr_solvable_and_preselected_cosigner_input)
+{
+    CPQKey k1, k2, k3;
+    k1.MakeNewKey(PQAlgorithm::ML_DSA_44);
+    k2.MakeNewKey(PQAlgorithm::ML_DSA_44);
+    k3.MakeNewKey(PQAlgorithm::ML_DSA_44);
+    const std::vector<unsigned char> leaf = BuildP2MRMultisigScript(
+        2, {{PQAlgorithm::ML_DSA_44, k1.GetPubKey()},
+            {PQAlgorithm::ML_DSA_44, k2.GetPubKey()},
+            {PQAlgorithm::ML_DSA_44, k3.GetPubKey()}});
+    const CScript ms_spk = GetScriptForDestination(WitnessV2P2MR{ComputeP2MRLeafHash(P2MR_LEAF_VERSION, leaf)});
+    const std::string ms_desc = AddChecksum(strprintf(
+        "mr(multi_pq(2,%s,%s,%s))",
+        HexStr(k1.GetPubKey()), HexStr(k2.GetPubKey()), HexStr(k3.GetPubKey())));
+    const std::string single_desc = AddChecksum(strprintf("mr(%s)", HexStr(k1.GetPubKey())));
+
+    // 1. Watch-only wallet reports solvable=true, spendable=false in AvailableCoins without fAllowWatchOnly.
+    auto wo = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(wo->cs_wallet);
+        wo->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wo->SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+        UniValue imp(UniValue::VOBJ);
+        imp.pushKV("desc", single_desc);
+        BOOST_REQUIRE(ProcessDescriptorImport(*wo, imp, /*timestamp=*/1)["success"].get_bool());
+
+        FlatSigningProvider wo_keys, wo_out;
+        std::string parse_err;
+        auto wo_parsed = Parse(single_desc, wo_keys, parse_err, /*require_checksum=*/true);
+        BOOST_REQUIRE_MESSAGE(wo_parsed.size() == 1, parse_err);
+        std::vector<CScript> wo_spks;
+        BOOST_REQUIRE(wo_parsed[0]->Expand(0, wo_keys, wo_spks, wo_out));
+        BOOST_REQUIRE_EQUAL(wo_spks.size(), 1U);
+
+        CMutableTransaction fund_wo;
+        fund_wo.vin.emplace_back(Txid::FromUint256(uint256{1}), 0);
+        fund_wo.vout.emplace_back(5 * COIN, wo_spks[0]);
+        BOOST_REQUIRE(wo->AddToWallet(MakeTransactionRef(fund_wo), TxStateInMempool{}));
+        BOOST_REQUIRE(wo->IsMine(fund_wo.vout[0]) != ISMINE_NO);
+
+        CCoinControl cc_default;
+        cc_default.m_include_unsafe_inputs = true;
+        const auto coins_default = AvailableCoins(*wo, &cc_default, std::nullopt, CoinFilterParams{.only_spendable = false});
+        BOOST_REQUIRE(coins_default.has_value());
+        BOOST_REQUIRE_EQUAL(coins_default->All().size(), 1U);
+        BOOST_CHECK(coins_default->All()[0].solvable);
+        BOOST_CHECK(!coins_default->All()[0].spendable);
+    }
+
+    // 2. Non-watch-only cosigner wallet keeps AvailableCoins (solvable=false, spendable=false) for 2-of-3 multisig,
+    // but accepts the pre-selected input in FetchSelectedInputs without fAllowWatchOnly.
+    auto cosigner = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(cosigner->cs_wallet);
+        cosigner->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        UniValue imp(UniValue::VOBJ);
+        imp.pushKV("desc", ms_desc);
+        BOOST_REQUIRE(ProcessDescriptorImport(*cosigner, imp, /*timestamp=*/1)["success"].get_bool());
+
+        CMutableTransaction fund_ms;
+        fund_ms.vin.emplace_back(Txid::FromUint256(uint256{2}), 0);
+        fund_ms.vout.emplace_back(5 * COIN, ms_spk);
+        const CTransactionRef fund_ref = MakeTransactionRef(fund_ms);
+        BOOST_REQUIRE(cosigner->AddToWallet(fund_ref, TxStateInMempool{}));
+
+        CCoinControl cc_default;
+        cc_default.m_include_unsafe_inputs = true;
+        const auto avail = AvailableCoins(*cosigner, &cc_default, std::nullopt, CoinFilterParams{.only_spendable = false});
+        BOOST_REQUIRE(avail.has_value());
+        BOOST_REQUIRE_EQUAL(avail->All().size(), 1U);
+        BOOST_CHECK(!avail->All()[0].solvable);
+        BOOST_CHECK(!avail->All()[0].spendable);
+
+        CCoinControl cc_preset;
+        cc_preset.Select(COutPoint{fund_ref->GetHash(), 0});
+        FastRandomContext rand;
+        CoinSelectionParams params(rand);
+        const auto selected = FetchSelectedInputs(*cosigner, cc_preset, params);
+        BOOST_REQUIRE_MESSAGE(selected.has_value(), util::ErrorString(selected).original);
+        BOOST_CHECK_GT(selected->total_amount, 0);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 } // namespace wallet

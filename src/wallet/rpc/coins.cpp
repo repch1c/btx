@@ -786,7 +786,8 @@ RPCHelpMan listunspent()
         if (out.solvable) {
             std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(scriptPubKey);
             if (provider) {
-                auto descriptor = InferDescriptor(scriptPubKey, *provider);
+                auto descriptor = InferP2MRDescriptor(scriptPubKey, *provider);
+                if (!descriptor) descriptor = InferDescriptor(scriptPubKey, *provider);
                 entry.pushKV("desc", descriptor->ToString());
             }
         }

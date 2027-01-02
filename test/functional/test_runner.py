@@ -695,6 +695,7 @@ BASE_SCRIPTS = [
 # broad upstream-style matrix.
 BTX_BASE_SCRIPTS = [
     'wallet_p2mr_bumpfee_slhdsa.py --descriptors',
+    'wallet_p2mr_solvable.py --descriptors',
     'wallet_load_maxscriptsize.py --descriptors',
     'interface_zmq_unavailable_address.py',
     'wallet_send_psbt_preview.py --descriptors',
