@@ -69,18 +69,49 @@ static void test_hello_with_full_queue() {
         assert(transport.Receive(id, "swhello", "2:" + network, 1000));
     }
     while (transport.TakeOutbound()) {}
-    for (int id = 2; id <= 33; ++id) {
-        for (int n = 0; n < 32; ++n) assert(transport.Send(id, "swprov", "{}"));
+    for (int id = 2; id <= 9; ++id) {
+        for (int n = 0; n < 32; ++n) assert(transport.Send(id, "swquote", "{}"));
     }
-    assert(transport.GetStats().outbound == Transport::MAX_OUTBOUND);
+    assert(transport.GetStats().outbound == Transport::MAX_QUEUE);
     assert(!transport.Receive(1, "swhello", "2:" + network, 2000));
     assert(transport.GetStats().admitted == 32);
     assert(transport.TakeOutbound());
     assert(transport.Receive(1, "swhello", "2:" + network, 3000));
     assert(transport.GetStats().admitted == 33);
-    assert(transport.GetStats().outbound == Transport::MAX_OUTBOUND);
+    assert(transport.GetStats().outbound == Transport::MAX_QUEUE);
     const auto reply = transport.TakeOutboundForPeer(1);
     assert(reply && reply->command == "swhello");
+}
+
+// Waiting discovery frames do not keep a new peer from being admitted.
+static void test_hello_passes_waiting_discovery() {
+    const std::string network(64, 'a');
+    Transport transport(network);
+    transport.PeerReady(1, 1000);
+    transport.TakeOutbound();
+    for (int id = 2; id <= 33; ++id) {
+        transport.PeerReady(id, 1000);
+        assert(transport.Receive(id, "swhello", "2:" + network, 1000));
+    }
+    while (transport.TakeOutbound()) {}
+    for (int id = 2; id <= 33; ++id) {
+        for (int n = 0; n < 32; ++n) assert(transport.Send(id, "swprov", "{}"));
+    }
+    assert(transport.GetStats().outbound == Transport::MAX_OUTBOUND);
+    // A new connection gets the first hello.
+    transport.PeerReady(34, 2000);
+    assert(transport.GetStats().peers == 34);
+    auto hello = transport.TakeOutboundForPeer(34, 2000);
+    assert(hello && hello->command == "swhello");
+    // A peer that has not answered gets another one.
+    transport.RetryHellos(6000);
+    hello = transport.TakeOutboundForPeer(1, 6000);
+    assert(hello && hello->command == "swhello");
+    // The hello of a peer is accepted and answered.
+    assert(transport.Receive(1, "swhello", "2:" + network, 7000));
+    assert(transport.GetStats().admitted == 33);
+    hello = transport.TakeOutboundForPeer(1, 7000);
+    assert(hello && hello->command == "swhello");
 }
 
 // A node drops a frame that exceeds the allowance of its sender and does not say so.
@@ -251,6 +282,7 @@ int main() {
     test_paired_admission(false, true);
     test_paired_admission(true, true);
     test_hello_with_full_queue();
+    test_hello_passes_waiting_discovery();
     test_burst_arrives_complete();
     test_discovery_leaves_a_share_for_a_swap();
     test_offer_page_arrives_in_time();

@@ -19,6 +19,10 @@ int SendRank(const std::string& command) {
     if (command == "swoget" || command == "swopage") return 1;
     return command == "swprov" ? 3 : 2;
 }
+// A hello counts with the frames of a swap. Waiting discovery does not keep a peer out.
+bool RoomForHello(const std::deque<Frame>& out) {
+    return std::count_if(out.begin(), out.end(), [](const Frame& f) { return SendRank(f.command) == 0; }) < static_cast<std::ptrdiff_t>(Transport::MAX_QUEUE);
+}
 }
 Transport::Transport(std::string network, bool enabled): m_network(std::move(network)),m_enabled(enabled) {
     if (m_network.size()!=64 || !std::all_of(m_network.begin(),m_network.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}))
@@ -53,7 +57,7 @@ void Transport::SetEnabled(bool enabled) {
 }
 void Transport::PeerReady(PeerId id,std::int64_t now) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_enabled||m_peers.count(id)||m_peers.size()>=MAX_PEERS||m_out.size()>=MAX_OUTBOUND)return;
+    if (!m_enabled||m_peers.count(id)||m_peers.size()>=MAX_PEERS||!RoomForHello(m_out))return;
     if (btx::p2p::AuthoritativeCore().Running()) {
         auto session=btx::p2p::AuthoritativeCore().Admit(btx::p2p::Service::SwapNet,std::to_string(id),std::to_string(id),"BTX_VERSION_HANDSHAKE");
         if (session.empty()) return;
@@ -69,7 +73,7 @@ void Transport::RetryHellos(std::int64_t now) {
         const std::uint64_t delta = now > peer.hello_ms
             ? static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(peer.hello_ms)
             : 0;
-        if (peer.admitted || delta < 5000 || m_out.size() >= MAX_OUTBOUND) continue;
+        if (peer.admitted || delta < 5000 || !RoomForHello(m_out)) continue;
         m_out.push_back({id, "swhello", "2:" + m_network});
         peer.hello_ms = now;
     }
@@ -105,7 +109,7 @@ bool Transport::Receive(PeerId id,const std::string& command,const std::string& 
         if (p.admitted||payload!="2:"+m_network)return fail();
         // The peer may have missed our initial hello while its runtime started.
         // Queue one reply before admission; duplicate hellos never generate replies.
-        if (m_out.size()>=MAX_OUTBOUND)return fail();
+        if (!RoomForHello(m_out))return fail();
     } else {
         if (!p.admitted||p.queued>=16||m_in.size()>=MAX_QUEUE)return fail();
     }

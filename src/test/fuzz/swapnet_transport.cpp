@@ -137,7 +137,8 @@ FUZZ_TARGET(swapnet_transport)
         assert(stats.peers == peers.size() && stats.peers <= Transport::MAX_PEERS);
         assert(stats.admitted == admitted && transport.AdmittedPeers().size() == admitted);
         assert(stats.inbound == queued && stats.inbound <= Transport::MAX_QUEUE);
-        assert(stats.outbound <= Transport::MAX_QUEUE);
+        // Hellos and frames of a swap have their own limit beside discovery.
+        assert(stats.outbound <= Transport::MAX_QUEUE + Transport::MAX_OUTBOUND);
         if (!stats.enabled) assert(stats.peers == 0 && stats.inbound == 0 && stats.outbound == 0);
     }
 }
